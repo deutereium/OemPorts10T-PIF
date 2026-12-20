@@ -101,6 +101,19 @@ echo "patching framework.jar"
 instrumentationsmali=$(find frmwrk/ -name "Instrumentation.smali"  -printf '%P\n')
 keystore2classfile=$(find frmwrk/ -name 'KeyStore2.smali' -printf '%P\n')
 keystorelvlclassfile=$(find frmwrk/ -name 'KeyStoreSecurityLevel.smali' -printf '%P\n')
+keystore2proxysamil=$(find frmwrk/ -name 'IKeystoreService$Stub$Proxy.smali' -printf '%P\n')
+keystorelvlproxysamil=$(find frmwrk/ -name 'IKeystoreSecurityLevel$Stub$Proxy.smali' -printf '%P\n')
+buildsmali=$(find frmwrk/ -path '*/android/os/Build.smali' -printf '%P\n' | head -n1)
+buildversionsmali=$(find frmwrk/ -path '*/android/os/Build$VERSION.smali' -printf '%P\n' | head -n1)
+
+# Make Build spoof-target fields non-final so they can be patched at runtime
+sed -i -E 's/^(\.field public static) final (whitelist (BRAND|DEVICE|FINGERPRINT|MANUFACTURER|MODEL|PRODUCT):Ljava\/lang\/String;)/\1 \2/' "frmwrk/$buildsmali"
+sed -i -E 's/^(\.field public static) final (blacklist DEVICE_INITIAL_SDK_INT:I)/\1 \2/; s/^(\.field public static) final (whitelist SECURITY_PATCH:Ljava\/lang\/String;)/\1 \2/' "frmwrk/$buildversionsmali"
+if grep -q '^\.field public static whitelist BRAND:Ljava/lang/String;' "frmwrk/$buildsmali" && grep -q '^\.field public static whitelist SECURITY_PATCH:Ljava/lang/String;' "frmwrk/$buildversionsmali"; then
+    add_report "Patch 6 (Build: non-final spoof fields)" "success"
+else
+    add_report "Patch 6 (Build: non-final spoof fields)" "failed"
+fi
 
 newAppMethod1=$(expressions_fix "$(grep ' newApplication(Ljava/lang/ClassLoader;' frmwrk/$instrumentationsmali)")
 newAppMethod2=$(expressions_fix "$(grep ' newApplication(Ljava/lang/Class;' frmwrk/$instrumentationsmali)")
@@ -181,8 +194,77 @@ awk -v payload="$genCertificate" '
 ' genKey_tmp >> frmwrk/$keystorelvlclassfile
 if grep -q "OemPorts10TUtils;->genCertificate" frmwrk/$keystorelvlclassfile; then add_report "Patch 5 (KeyStoreSecurityLevel: genKey)" "success"; else add_report "Patch 6 (KeyStoreSecurityLevel: genKey)" "failed"; fi
 
+# Patch programmatic Keystore2 AIDL proxies so all consumers (including binder capture
+# hooks / raw framework proxies and isolated grant reads) see the transformed keybox chain.
+proxyGetKeyEntryMethod=$(expressions_fix "$(grep ' getKeyEntry(Landroid/system/keystore2/KeyDescriptor;' "frmwrk/$keystore2proxysamil")")
+proxyGenKeyMethod=$(expressions_fix "$(grep ' generateKey(Landroid/system/keystore2/KeyDescriptor;' "frmwrk/$keystorelvlproxysamil")")
 
-rm -rf inst1 inst2 tmp_keystore getKeyEntry_tmp genKey_tmp delKey_tmp
+sed -n "/^$proxyGetKeyEntryMethod/,/^\.end method/p" "frmwrk/$keystore2proxysamil" > proxyGetKeyEntry_tmp
+sed -i "/^$proxyGetKeyEntryMethod/,/^\.end method/d" "frmwrk/$keystore2proxysamil"
+sed -n "/^$proxyGenKeyMethod/,/^\.end method/p" "frmwrk/$keystorelvlproxysamil" > proxyGenKey_tmp
+sed -i "/^$proxyGenKeyMethod/,/^\.end method/d" "frmwrk/$keystorelvlproxysamil"
+
+proxyGetKeyEntryPayload='
+    if-eqz v3, :hook_skip
+
+    iget-object v0, v3, Landroid/system/keystore2/KeyEntryResponse;->metadata:Landroid/system/keystore2/KeyMetadata;
+
+    invoke-static {v0}, Lcom/android/internal/util/danda/classes/h1;->h(Landroid/system/keystore2/KeyMetadata;)V
+
+    :hook_skip
+'
+awk -v payload="$proxyGetKeyEntryPayload" '
+    !inserted && /^    return-object v3$/ {
+        print payload
+        print ""
+        inserted=1
+    }
+    { print }
+' proxyGetKeyEntry_tmp >> "frmwrk/$keystore2proxysamil"
+if grep -q "h1;->h" "frmwrk/$keystore2proxysamil"; then add_report "Patch 7 (IKeystoreService\$Stub\$Proxy: getKeyEntry)" "success"; else add_report "Patch 7 (IKeystoreService\$Stub\$Proxy: getKeyEntry)" "failed"; fi
+
+proxyGenKeyPayload='
+    if-eqz p3, :hook_skip
+
+    array-length v1, p3
+
+    const/4 v0, 0x0
+
+    :hook_loop
+    if-ge v0, v1, :hook_skip
+
+    aget-object v2, p3, v0
+
+    if-eqz v2, :hook_next
+
+    iget v2, v2, Landroid/hardware/security/keymint/KeyParameter;->tag:I
+
+    const v4, 0x900002c4
+
+    if-ne v2, v4, :hook_next
+
+    invoke-static {v3}, Lcom/android/internal/util/danda/classes/h1;->h(Landroid/system/keystore2/KeyMetadata;)V
+
+    goto :hook_skip
+
+    :hook_next
+    add-int/lit8 v0, v0, 0x1
+
+    goto :hook_loop
+
+    :hook_skip
+'
+awk -v payload="$proxyGenKeyPayload" '
+    !inserted && /^    return-object v3$/ {
+        print payload
+        print ""
+        inserted=1
+    }
+    { print }
+' proxyGenKey_tmp >> "frmwrk/$keystorelvlproxysamil"
+if grep -q "h1;->h" "frmwrk/$keystorelvlproxysamil"; then add_report "Patch 8 (IKeystoreSecurityLevel\$Stub\$Proxy: generateKey)" "success"; else add_report "Patch 8 (IKeystoreSecurityLevel\$Stub\$Proxy: generateKey)" "failed"; fi
+
+rm -rf inst1 inst2 tmp_keystore getKeyEntry_tmp genKey_tmp delKey_tmp proxyGetKeyEntry_tmp proxyGenKey_tmp
 
 printf "\n------------------------\n%b------------------------\n\n" "$PATCH_REPORT"
 
