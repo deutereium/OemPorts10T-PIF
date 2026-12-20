@@ -9,10 +9,14 @@ framework-level implementation to pass Play Integrity checks on Android ROMs.
   Patches system properties to match certified devices for GMS & Vending.
 - **Security Patch Spoof**  
   Spoofs Security Patch so that it passes strong integrity.
-- **PIF.apk Updater**  
-  Automatically fetches the latest PIF.apk from this repository.
+- **Boot-time PIF Updater**  
+  Automatically fetches Pixel 6a `bluejay` canary build fields from
+  `Vagelis1608/get_the_canary_miner` and a keybox from `evoker.qzz.io`, then
+  writes `/data/local/oemports10t/pif.json` and `keybox.xml`.
 - **Direct keybox.xml and pif.json support**  
-  Auto switches to .xml and .json if `persist.sys.oemports10t.utils.pif.autoupdate` is false.
+  The patched framework loads the PIF identity and keybox from those files while
+  keeping `persist.sys.oemports10t.utils.pif.autoupdate=true`. Manual import is
+  available through `pif-updater -p` / `-k`.
 
 ---
 
@@ -84,8 +88,8 @@ Check [this README](pif-updater.md). The commands and pif.json format is explain
 ## Notes
 - framework.jar patch script is only for Linux x86_64. Android is not supported.
 - This implementation will be updated whenever Google changes Play Integrity.  
-- `PIF.apk` is updated if keys/properties get banned, just run `pif-updater`.
-- Some of those Implementation Features is adjusted via PIF.apk bools/strings, so no need to worry about that.. i'll only enable and disable whats important for passing play integrity.
+- Run `pif-updater` (or reboot) to refresh the bluejay canary fingerprint and keybox if keys/properties get banned.
+- Fingerprint and keybox updates are written as `pif.json` / `keybox.xml`; no PIF.apk rebuild is required.
 * On devices running **SELinux Enforcing**, you may need to integrate additional SELinux rules for `pif-updater` or the implementation (for those user-added json and keyboxes). See the full guide below:
 
 ---
